@@ -388,3 +388,23 @@ fn enforces_configurable_line_limits_on_slice_and_check() {
     );
     assert_eq!(run_json(root, &["check"])["ok"], true);
 }
+
+#[test]
+fn manual_prints_embedded_manual_without_store_file() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let expected = include_str!("../MANUAL.md");
+
+    // Plain output works in a directory with no sutra.json.
+    let plain = run_sutra(root, &["manual"]);
+    assert!(
+        plain.status.success(),
+        "sutra manual failed: stderr={}",
+        String::from_utf8_lossy(&plain.stderr)
+    );
+    assert_eq!(String::from_utf8(plain.stdout).unwrap(), expected);
+
+    // JSON output wraps the exact same manual text.
+    let json = run_json(root, &["manual"]);
+    assert_eq!(json["manual"].as_str().unwrap(), expected);
+}

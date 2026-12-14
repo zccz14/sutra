@@ -53,6 +53,9 @@ sutra check
 
 # 5. Export the ordered prose contract list (without slices) for async semantic reconciliation
 sutra export
+
+# 6. Print the built-in usage manual (methodology, conventions, and slow-loop audits)
+sutra manual
 ```
 
 ## Commands
@@ -74,6 +77,7 @@ sutra export
 | `sutra slice rm <id> --rev <rev> <index>` | Remove a slice |
 | `sutra scope show` / `sutra scope set --include <glob>... [--exclude <glob>...]` | Inspect or update file scope |
 | `sutra limits show` / `sutra limits set [--max-slice-lines <N>] [--max-entry-lines <N>]` | Inspect or configure optional project-level line limits |
+| `sutra manual [--json]` | Print the built-in usage manual (`MANUAL.md`, no `sutra.json` required) |
 
 ## Self-Hosting
 

@@ -14,6 +14,8 @@ use crate::scope::{ScopedFile, collect_scoped_files};
 use crate::slice_spec::extract_slice;
 use crate::store::{Entry, Limits, Position, Store};
 
+const MANUAL: &str = include_str!("../MANUAL.md");
+
 #[derive(Debug, Parser)]
 #[command(
     name = "sutra",
@@ -107,6 +109,8 @@ pub enum Command {
         #[command(subcommand)]
         action: LimitsAction,
     },
+    /// Print the built-in Sutra usage manual (methodology, conventions, and CLI workflow).
+    Manual,
 }
 
 #[derive(Debug, Args)]
@@ -217,6 +221,7 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Slice { action } => cmd_slice(&root, &store_path, action, json),
         Command::Scope { action } => cmd_scope(&root, &store_path, action, json),
         Command::Limits { action } => cmd_limits(&store_path, action, json),
+        Command::Manual => cmd_manual(json),
     }
 }
 
@@ -736,6 +741,15 @@ fn ensure_entry_limit(limits: &Limits, total_lines: usize, id: &str) -> Result<(
         return Err(SutraError::Invalid(format!(
             "contract '{id}' would total {total_lines} lines, exceeding limits.max_entry_lines ({limit})"
         )));
+    }
+    Ok(())
+}
+
+fn cmd_manual(json: bool) -> Result<()> {
+    if json {
+        print_json(&serde_json::json!({ "manual": MANUAL }));
+    } else {
+        print!("{MANUAL}");
     }
     Ok(())
 }
