@@ -79,6 +79,8 @@ jobs:
         with:
           path: release-assets
           merge-multiple: true
+      - name: Include installer script
+        run: cp scripts/install.sh release-assets/install.sh
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
