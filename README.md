@@ -73,6 +73,7 @@ sutra export
 | `sutra slice replace <id> --rev <rev> <index> <spec>` | Replace a stale slice in place |
 | `sutra slice rm <id> --rev <rev> <index>` | Remove a slice |
 | `sutra scope show` / `sutra scope set --include <glob>... [--exclude <glob>...]` | Inspect or update file scope |
+| `sutra limits show` / `sutra limits set [--max-slice-lines <N>] [--max-entry-lines <N>]` | Inspect or configure optional project-level line limits |
 
 ## Self-Hosting
 
