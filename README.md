@@ -4,6 +4,28 @@
 
 **Sutra** is a zero-AI, pure-computation CLI and CI gate that binds a **total-order list of isomorphic contracts** to **100% of scoped source code** via **byte-exact, repository-unique source slices**.
 
+## Install
+
+Prebuilt binaries (`linux-x86_64`, `linux-arm64`, `macos-arm64`) with SHA-256 verification:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/zccz14/sutra/main/scripts/install.sh | sh
+```
+
+Optional overrides:
+
+```sh
+# Pin a release tag or custom install directory
+SUTRA_VERSION=rolling SUTRA_INSTALL_DIR=~/.local/bin \
+  curl -fsSL https://raw.githubusercontent.com/zccz14/sutra/main/scripts/install.sh | sh
+```
+
+Or build from source with Cargo:
+
+```sh
+cargo install --git https://github.com/zccz14/sutra
+```
+
 ## Core Model
 
 1. **One isomorphic contract list, total order** — every contract in the list can hold any level of abstraction (value trade-off, concept definition, schema/architecture rule, or module behavior). Earlier contracts take precedence over later ones: whenever two contracts conflict, the later one yields.
