@@ -54,7 +54,7 @@ jobs:
         run: |
           mkdir -p "dist/${{ matrix.artifact }}"
           cp "target/${{ matrix.target }}/release/sutra" "dist/${{ matrix.artifact }}/"
-          cp README.md LICENSE "dist/${{ matrix.artifact }}/"
+          cp README.md MANUAL.md LICENSE "dist/${{ matrix.artifact }}/"
           tar -C dist -czf "${{ matrix.artifact }}.tar.gz" "${{ matrix.artifact }}"
           if command -v sha256sum >/dev/null 2>&1; then
             sha256sum "${{ matrix.artifact }}.tar.gz" > "${{ matrix.artifact }}.tar.gz.sha256"
