@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, Parser, Subcommand};
 
-use crate::check::{find_exact_matches, run_check};
+use crate::check::{count_lines, find_exact_matches, run_check};
 use crate::error::{Result, SutraError};
 use crate::id::generate_id;
 use crate::render::{
@@ -12,7 +12,7 @@ use crate::render::{
 };
 use crate::scope::{ScopedFile, collect_scoped_files};
 use crate::slice_spec::extract_slice;
-use crate::store::{Entry, Position, Store};
+use crate::store::{Entry, Limits, Position, Store};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -102,6 +102,11 @@ pub enum Command {
         #[command(subcommand)]
         action: ScopeAction,
     },
+    /// Inspect or configure optional project-level line limits.
+    Limits {
+        #[command(subcommand)]
+        action: LimitsAction,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -176,6 +181,23 @@ pub enum ScopeAction {
     },
 }
 
+#[derive(Debug, Subcommand)]
+pub enum LimitsAction {
+    /// Print configured max_slice_lines / max_entry_lines limits.
+    Show,
+    /// Set or clear project-level line limits.
+    Set {
+        #[arg(long = "max-slice-lines", conflicts_with = "clear_max_slice_lines")]
+        max_slice_lines: Option<usize>,
+        #[arg(long = "clear-max-slice-lines", conflicts_with = "max_slice_lines")]
+        clear_max_slice_lines: bool,
+        #[arg(long = "max-entry-lines", conflicts_with = "clear_max_entry_lines")]
+        max_entry_lines: Option<usize>,
+        #[arg(long = "clear-max-entry-lines", conflicts_with = "max_entry_lines")]
+        clear_max_entry_lines: bool,
+    },
+}
+
 pub fn run(cli: Cli) -> Result<()> {
     let root = cli.dir;
     let store_path = resolve_store_path(&root, &cli.file);
@@ -194,6 +216,7 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Rm { id, rev } => cmd_rm(&store_path, &id, &rev, json),
         Command::Slice { action } => cmd_slice(&root, &store_path, action, json),
         Command::Scope { action } => cmd_scope(&root, &store_path, action, json),
+        Command::Limits { action } => cmd_limits(&store_path, action, json),
     }
 }
 
@@ -346,7 +369,7 @@ fn cmd_show(root: &Path, store_path: &Path, id: &str, json: bool) -> Result<()> 
             SliceView {
                 index,
                 bytes: content.len(),
-                lines: content.lines().count().max(1),
+                lines: count_lines(content),
                 matches,
                 content: content.clone(),
             }
@@ -485,13 +508,18 @@ fn cmd_slice(root: &Path, store_path: &Path, action: SliceAction, json: bool) ->
 
     match action {
         SliceAction::Add { id, rev, specs } => {
+            let limits = store.limits.clone();
             let mut captured = Vec::with_capacity(specs.len());
             for spec in &specs {
                 let slice = extract_slice(root, spec)?;
                 ensure_unique_match(&files, &slice, spec)?;
+                ensure_slice_limit(&limits, &slice, spec)?;
                 captured.push(slice);
             }
             let entry = store.find_mut_checked(&id, &rev)?;
+            let existing_lines: usize = entry.slices.iter().map(|s| count_lines(s)).sum();
+            let added_lines: usize = captured.iter().map(|s| count_lines(s)).sum();
+            ensure_entry_limit(&limits, existing_lines + added_lines, &id)?;
             let added = captured.len();
             entry.slices.extend(captured);
             let total = entry.slices.len();
@@ -514,8 +542,10 @@ fn cmd_slice(root: &Path, store_path: &Path, action: SliceAction, json: bool) ->
             index,
             spec,
         } => {
+            let limits = store.limits.clone();
             let slice = extract_slice(root, &spec)?;
             ensure_unique_match(&files, &slice, &spec)?;
+            ensure_slice_limit(&limits, &slice, &spec)?;
             let entry = store.find_mut_checked(&id, &rev)?;
             if index >= entry.slices.len() {
                 return Err(SutraError::Invalid(format!(
@@ -523,6 +553,14 @@ fn cmd_slice(root: &Path, store_path: &Path, action: SliceAction, json: bool) ->
                     entry.slices.len()
                 )));
             }
+            let other_lines: usize = entry
+                .slices
+                .iter()
+                .enumerate()
+                .filter(|&(i, _)| i != index)
+                .map(|(_, s)| count_lines(s))
+                .sum();
+            ensure_entry_limit(&limits, other_lines + count_lines(&slice), &id)?;
             entry.slices[index] = slice;
             let new_rev = entry.rev();
             store.save(store_path)?;
@@ -608,4 +646,96 @@ fn ensure_unique_match(files: &[ScopedFile], slice: &str, spec: &str) -> Result<
             )))
         }
     }
+}
+
+fn cmd_limits(store_path: &Path, action: LimitsAction, json: bool) -> Result<()> {
+    let mut store = Store::load(store_path)?;
+    match action {
+        LimitsAction::Show => {
+            if json {
+                print_json(&store.limits);
+            } else {
+                println!(
+                    "max_slice_lines: {}",
+                    store
+                        .limits
+                        .max_slice_lines
+                        .map_or_else(|| "none".to_string(), |n| n.to_string())
+                );
+                println!(
+                    "max_entry_lines: {}",
+                    store
+                        .limits
+                        .max_entry_lines
+                        .map_or_else(|| "none".to_string(), |n| n.to_string())
+                );
+            }
+        }
+        LimitsAction::Set {
+            max_slice_lines,
+            clear_max_slice_lines,
+            max_entry_lines,
+            clear_max_entry_lines,
+        } => {
+            if max_slice_lines.is_none()
+                && !clear_max_slice_lines
+                && max_entry_lines.is_none()
+                && !clear_max_entry_lines
+            {
+                return Err(SutraError::Invalid(
+                    "provide at least one --max-*-lines or --clear-max-*-lines flag".to_string(),
+                ));
+            }
+            if clear_max_slice_lines {
+                store.limits.max_slice_lines = None;
+            } else if let Some(n) = max_slice_lines {
+                store.limits.max_slice_lines = Some(n);
+            }
+            if clear_max_entry_lines {
+                store.limits.max_entry_lines = None;
+            } else if let Some(n) = max_entry_lines {
+                store.limits.max_entry_lines = Some(n);
+            }
+            store.save(store_path)?;
+            if json {
+                print_json(&store.limits);
+            } else {
+                println!(
+                    "Updated limits (max_slice_lines={}, max_entry_lines={})",
+                    store
+                        .limits
+                        .max_slice_lines
+                        .map_or_else(|| "none".to_string(), |n| n.to_string()),
+                    store
+                        .limits
+                        .max_entry_lines
+                        .map_or_else(|| "none".to_string(), |n| n.to_string()),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn ensure_slice_limit(limits: &Limits, slice: &str, spec: &str) -> Result<()> {
+    if let Some(limit) = limits.max_slice_lines {
+        let lines = count_lines(slice);
+        if lines > limit {
+            return Err(SutraError::Invalid(format!(
+                "slice from '{spec}' has {lines} lines, exceeding limits.max_slice_lines ({limit})"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn ensure_entry_limit(limits: &Limits, total_lines: usize, id: &str) -> Result<()> {
+    if let Some(limit) = limits.max_entry_lines
+        && total_lines > limit
+    {
+        return Err(SutraError::Invalid(format!(
+            "contract '{id}' would total {total_lines} lines, exceeding limits.max_entry_lines ({limit})"
+        )));
+    }
+    Ok(())
 }

@@ -18,6 +18,20 @@ pub struct Scope {
     pub exclude: Vec<String>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Limits {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_slice_lines: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_entry_lines: Option<usize>,
+}
+
+impl Limits {
+    pub fn is_empty(&self) -> bool {
+        self.max_slice_lines.is_none() && self.max_entry_lines.is_none()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Entry {
     pub id: String,
@@ -48,6 +62,8 @@ impl Entry {
 pub struct Store {
     pub version: u32,
     pub scope: Scope,
+    #[serde(default, skip_serializing_if = "Limits::is_empty")]
+    pub limits: Limits,
     pub entries: Vec<Entry>,
 }
 
@@ -64,6 +80,7 @@ impl Store {
         Self {
             version: STORE_VERSION,
             scope: Scope { include, exclude },
+            limits: Limits::default(),
             entries: Vec::new(),
         }
     }
@@ -111,6 +128,16 @@ impl Store {
                 "unsupported sutra version {}, expected {STORE_VERSION}",
                 self.version
             )));
+        }
+        if self.limits.max_slice_lines == Some(0) {
+            return Err(SutraError::Invalid(
+                "limits.max_slice_lines must be >= 1".to_string(),
+            ));
+        }
+        if self.limits.max_entry_lines == Some(0) {
+            return Err(SutraError::Invalid(
+                "limits.max_entry_lines must be >= 1".to_string(),
+            ));
         }
 
         let mut seen_ids = HashSet::with_capacity(self.entries.len());

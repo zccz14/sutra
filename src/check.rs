@@ -29,6 +29,25 @@ pub enum SliceIssue {
         preview: String,
         matches: Vec<MatchLocation>,
     },
+    SliceTooLarge {
+        entry_id: String,
+        rev: String,
+        slice_index: usize,
+        lines: usize,
+        limit: usize,
+        preview: String,
+    },
+    EntryTooLarge {
+        entry_id: String,
+        rev: String,
+        total_lines: usize,
+        limit: usize,
+        summary: String,
+    },
+}
+
+pub fn count_lines(s: &str) -> usize {
+    s.lines().count().max(1)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -96,8 +115,23 @@ pub fn run_check(store: &Store, files: &[ScopedFile]) -> CheckReport {
             continue;
         }
         let rev = entry.rev();
+        let mut entry_lines = 0usize;
         for (slice_index, slice) in entry.slices.iter().enumerate() {
             total_slices += 1;
+            let lines = count_lines(slice);
+            entry_lines += lines;
+            if let Some(limit) = store.limits.max_slice_lines
+                && lines > limit
+            {
+                issues.push(SliceIssue::SliceTooLarge {
+                    entry_id: entry.id.clone(),
+                    rev: rev.clone(),
+                    slice_index,
+                    lines,
+                    limit,
+                    preview: preview_text(slice),
+                });
+            }
             let hits = find_exact_matches(files, slice.as_bytes());
             match hits.len() {
                 0 => issues.push(SliceIssue::Missing {
@@ -118,6 +152,17 @@ pub fn run_check(store: &Store, files: &[ScopedFile]) -> CheckReport {
                     matches: hits.into_iter().map(|(_, loc)| loc).collect(),
                 }),
             }
+        }
+        if let Some(limit) = store.limits.max_entry_lines
+            && entry_lines > limit
+        {
+            issues.push(SliceIssue::EntryTooLarge {
+                entry_id: entry.id.clone(),
+                rev: rev.clone(),
+                total_lines: entry_lines,
+                limit,
+                summary: entry.summary().to_string(),
+            });
         }
     }
 

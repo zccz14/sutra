@@ -293,3 +293,98 @@ fn move_changes_logical_order_without_changing_ids_or_file_sort() {
         .collect();
     assert_eq!(order, vec![c_id, a_id, b_id]);
 }
+
+#[test]
+fn enforces_configurable_line_limits_on_slice_and_check() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(
+        root.join("src/big.rs"),
+        "pub fn one() -> i32 {\n    let a = 1;\n    let b = 2;\n    a + b\n}\n\npub fn two() -> i32 {\n    let c = 3;\n    c + 1\n}\n",
+    )
+    .unwrap();
+
+    run_json(root, &["init"]);
+
+    // Without limits configured, `limits` is omitted from sutra.json and 5-line slice passes.
+    let raw_before: Value =
+        serde_json::from_str(&fs::read_to_string(root.join("sutra.json")).unwrap()).unwrap();
+    assert!(raw_before.get("limits").is_none());
+
+    let c = run_json(root, &["add", "--text", "covers both functions"]);
+    let id = c["id"].as_str().unwrap().to_string();
+    let rev = c["rev"].as_str().unwrap().to_string();
+    let r = run_json(
+        root,
+        &[
+            "slice",
+            "add",
+            &id,
+            "--rev",
+            &rev,
+            "src/big.rs:1-5",
+            "src/big.rs:7-10",
+        ],
+    );
+    let rev2 = r["rev"].as_str().unwrap().to_string();
+    assert_eq!(run_json(root, &["check"])["ok"], true);
+
+    // Configure project-level limits: max_slice_lines=4, max_entry_lines=6.
+    let lim = run_json(
+        root,
+        &[
+            "limits",
+            "set",
+            "--max-slice-lines",
+            "4",
+            "--max-entry-lines",
+            "6",
+        ],
+    );
+    assert_eq!(lim["max_slice_lines"], 4);
+    assert_eq!(lim["max_entry_lines"], 6);
+
+    // Existing slices now fail `sutra check` with slice_too_large and entry_too_large.
+    let failed = run_sutra(root, &["--json", "check"]);
+    assert_eq!(failed.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&failed.stdout).unwrap();
+    let kinds: Vec<&str> = report["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["kind"].as_str().unwrap())
+        .collect();
+    assert!(kinds.contains(&"slice_too_large"));
+    assert!(kinds.contains(&"entry_too_large"));
+    // Coverage is still accurately calculated (no false uncovered ranges).
+    assert!(report["uncovered"].as_array().unwrap().is_empty());
+
+    // Attempting to add an oversized slice is rejected immediately.
+    let rejected = run_sutra(
+        root,
+        &[
+            "slice",
+            "replace",
+            &id,
+            "--rev",
+            &rev2,
+            "0",
+            "src/big.rs:1-5",
+        ],
+    );
+    assert_eq!(rejected.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("max_slice_lines"));
+
+    // Clearing limits restores clean check.
+    run_json(
+        root,
+        &[
+            "limits",
+            "set",
+            "--clear-max-slice-lines",
+            "--clear-max-entry-lines",
+        ],
+    );
+    assert_eq!(run_json(root, &["check"])["ok"], true);
+}

@@ -178,6 +178,29 @@ fn print_slice_issue(issue: &SliceIssue) {
                 locs.join(", ")
             );
         }
+        SliceIssue::SliceTooLarge {
+            entry_id,
+            rev,
+            slice_index,
+            lines,
+            limit,
+            preview,
+        } => {
+            println!(
+                "  TOO_LARGE  {entry_id} [rev:{rev}] slice #{slice_index} ({lines} lines > limit {limit})  {preview}"
+            );
+        }
+        SliceIssue::EntryTooLarge {
+            entry_id,
+            rev,
+            total_lines,
+            limit,
+            summary,
+        } => {
+            println!(
+                "  TOO_LARGE  {entry_id} [rev:{rev}] entry total ({total_lines} lines > limit {limit})  {summary}"
+            );
+        }
     }
 }
 
