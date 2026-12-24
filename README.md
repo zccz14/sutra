@@ -82,3 +82,11 @@ sutra manual
 ## Self-Hosting
 
 This repository runs `sutra check` on itself in `.github/workflows/pr-check.yml`, keeping 100% of `src/**` covered by `sutra.json`.
+
+## Sutra Pavilion (藏经阁)
+
+**Sutra Pavilion** (`pavilion/`, live at [https://sutra.ntnl.io](https://sutra.ntnl.io)) is the public registry and immersive reader for GitHub repositories governed by `sutra.json`.
+
+- **Discover & index**: Automatically discovers public GitHub repositories carrying valid Sutra v1 stores, and lets anyone paste `owner/repo` for immediate validation and indexing.
+- **Read like a book**: Browse contracts in strict `rank` total order without logging in—abstract axioms highlighted first, byte-exact source slices expanded on demand, and one-click `sutra export` copy for LLM audits.
+- **Honest snapshots**: Displays exact repository, branch/commit, file path, and sync time without running source-level CI checks.

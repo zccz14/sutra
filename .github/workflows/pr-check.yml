@@ -3,6 +3,8 @@ name: PR Check
 on:
   pull_request:
     branches: [main]
+  push:
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
@@ -33,3 +35,30 @@ jobs:
         run: cargo test --locked
       - name: Self-check with sutra
         run: cargo run --locked -- check
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.15.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: pavilion/pnpm-lock.yaml
+      - name: Install Pavilion dependencies
+        working-directory: pavilion
+        run: pnpm install --frozen-lockfile
+      - name: Pavilion typecheck
+        working-directory: pavilion
+        run: pnpm typecheck
+      - name: Pavilion tests
+        working-directory: pavilion
+        run: pnpm test
+      - name: Pavilion build
+        working-directory: pavilion
+        run: pnpm build
+      - name: Pavilion local D1 migrations
+        working-directory: pavilion
+        run: pnpm db:migrate:local
+      - name: Pavilion attestation check
+        working-directory: pavilion
+        run: pnpm attest
