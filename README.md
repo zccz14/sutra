@@ -4,6 +4,14 @@
 
 Specs and code drift apart within days: Markdown docs rot silently, while human review or LLM-in-CI checks are slow, expensive, and non-deterministic. **Sutra** is a zero-AI, pure-computation CLI and CI gate that binds a **total-order list of isomorphic contracts** to **100% of scoped source code** via **byte-exact, repository-unique source slices**.
 
+<a href="https://sutra.ntnl.io/#/s/zccz14/sutra">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://sutra.ntnl.io/card/zccz14/sutra.svg?theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://sutra.ntnl.io/card/zccz14/sutra.svg?theme=light" />
+    <img alt="zccz14/sutra — Sutra Pavilion Card" src="https://sutra.ntnl.io/card/zccz14/sutra.svg" width="800" />
+  </picture>
+</a>
+
 ## Install
 
 Prebuilt binaries (`linux-x86_64`, `linux-arm64`, `macos-arm64`) with SHA-256 verification:
@@ -104,3 +112,4 @@ This repository runs `sutra check` on itself in `.github/workflows/pr-check.yml`
 - **Discover & index**: Automatically discovers public GitHub repositories carrying valid Sutra v1 stores, and lets anyone paste `owner/repo` for immediate validation and indexing.
 - **Read like a book**: Browse contracts in strict `rank` total order without logging in—abstract axioms highlighted first, byte-exact source slices expanded on demand, and one-click `sutra export` copy for LLM audits.
 - **Honest snapshots**: Displays exact repository, branch/commit, file path, and sync time without running source-level CI checks.
+- **Embeddable README cards**: Reference `https://sutra.ntnl.io/card/<owner>/<repo>.svg` (supports `?theme=light|dark&lang=en|zh`) directly in any public repository's README—the Worker analyzes `sutra.json` on demand and caches the rendered card for 24 hours.

@@ -29,7 +29,7 @@ export async function ingestRepository(
     owner: string;
     repo: string;
     sutraPath?: string;
-    source: 'manual' | 'discovery';
+    source: 'manual' | 'discovery' | 'card';
     bypassCooldown?: boolean;
   },
 ): Promise<IngestOutcome> {

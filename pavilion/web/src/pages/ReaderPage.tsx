@@ -10,6 +10,7 @@ import {
   ExternalLink,
   FileText,
   GitBranch,
+  Image as ImageIcon,
   List,
   Loader2,
   RefreshCw,
@@ -35,6 +36,7 @@ import {
 import { useI18n } from '../lib/i18n';
 import { ContractCard } from '../components/ContractCard';
 import { ExportDialog } from '../components/ExportDialog';
+import { ShareCardDialog } from '../components/ShareCardDialog';
 import { Badge, Button, cn, Input } from '../components/ui/primitives';
 
 type ContractFilter = 'all' | 'abstract' | 'concrete';
@@ -54,6 +56,7 @@ export function ReaderPage({
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
+  const [cardOpen, setCardOpen] = useState(false);
   const [mobileOutlineOpen, setMobileOutlineOpen] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -168,6 +171,9 @@ export function ReaderPage({
       } else if (e.key === 'e') {
         e.preventDefault();
         setExportOpen(true);
+      } else if (e.key === 'c') {
+        e.preventDefault();
+        setCardOpen(true);
       } else if (e.key === 'j' || e.key === 'k') {
         if (visibleEntries.length === 0) return;
         e.preventDefault();
@@ -375,6 +381,10 @@ export function ReaderPage({
                 <Copy className="h-3.5 w-3.5" />
                 <span>{t('readerCopyExport')}</span>
               </Button>
+              <Button variant="outline" size="xs" onClick={() => setCardOpen(true)}>
+                <ImageIcon className="h-3.5 w-3.5" />
+                <span>{t('readerShareCard')}</span>
+              </Button>
               <Button variant="outline" size="xs" onClick={() => setExportOpen(true)}>
                 <FileText className="h-3.5 w-3.5" />
                 <span>{t('readerExport')}</span>
@@ -578,6 +588,7 @@ export function ReaderPage({
       </main>
 
       <ExportDialog open={exportOpen} onClose={() => setExportOpen(false)} sutra={sutra} />
+      <ShareCardDialog open={cardOpen} onClose={() => setCardOpen(false)} sutra={sutra} />
     </div>
   );
 }

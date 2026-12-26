@@ -93,6 +93,10 @@ export function AboutPage() {
             <span className="font-mono text-xs text-[var(--muted-foreground)]">03</span>
             <span>{t('aboutStep3')}</span>
           </li>
+          <li className="flex gap-3">
+            <span className="font-mono text-xs text-[var(--muted-foreground)]">04</span>
+            <span>{t('aboutStep4')}</span>
+          </li>
         </ol>
       </section>
 
