@@ -93,10 +93,69 @@ function utcDayKey(nowSec: number): string {
   return new Date(nowSec * 1000).toISOString().slice(0, 10);
 }
 
-function stripJsonFences(raw: string): string {
+function extractJsonObject(raw: string): string {
   const trimmed = raw.trim();
   const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
-  return fenced ? fenced[1].trim() : trimmed;
+  const candidate = fenced ? fenced[1].trim() : trimmed;
+  if (candidate.startsWith('{') && candidate.endsWith('}')) {
+    return candidate;
+  }
+  const firstBrace = candidate.indexOf('{');
+  const lastBrace = candidate.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    return candidate.slice(firstBrace, lastBrace + 1);
+  }
+  return candidate;
+}
+
+/**
+ * Parse OpenAI Chat Completions response in either SSE (`text/event-stream`) or plain JSON format.
+ * Norm upstreams such as `openai-oauth` require `stream: true`, so we always stream and assemble deltas.
+ */
+export async function readChatCompletionContent(res: Response): Promise<string> {
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  const bodyText = await res.text();
+
+  const looksLikeSse =
+    contentType.includes('text/event-stream') ||
+    bodyText.trimStart().startsWith('data:') ||
+    bodyText.includes('\ndata:');
+
+  if (looksLikeSse) {
+    let assembled = '';
+    for (const rawLine of bodyText.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line.startsWith('data:')) continue;
+      const payload = line.slice(5).trim();
+      if (!payload || payload === '[DONE]') continue;
+      try {
+        const chunk = JSON.parse(payload) as {
+          choices?: Array<{
+            delta?: { content?: string | null };
+            message?: { content?: string | null };
+          }>;
+        };
+        const delta = chunk.choices?.[0]?.delta?.content;
+        if (typeof delta === 'string') {
+          assembled += delta;
+        } else {
+          const msg = chunk.choices?.[0]?.message?.content;
+          if (typeof msg === 'string') assembled += msg;
+        }
+      } catch {
+        // Ignore non-JSON heartbeat/comment SSE frames.
+      }
+    }
+    return assembled;
+  }
+
+  let data: { choices?: Array<{ message?: { content?: string | null } }> };
+  try {
+    data = JSON.parse(bodyText) as { choices?: Array<{ message?: { content?: string | null } }> };
+  } catch {
+    throw new HttpError(502, 'norm_invalid_json', 'Norm response was neither valid SSE nor JSON.');
+  }
+  return data.choices?.[0]?.message?.content ?? '';
 }
 
 export function createNormTranslator(opts: {
@@ -133,19 +192,20 @@ export function createNormTranslator(opts: {
         `Rules:`,
         `1. Preserve all code identifiers, file paths, CLI commands, flags, backticked literals, and domain terms verbatim (e.g. sutra.json, sutra check, rank, slices, --rev, D1, SHA-256).`,
         `2. Use plain, direct, concise technical prose. Never add explanations, commentary, or rhetorical flourishes.`,
-        `3. Keep the exact same keys. Return ONLY a valid JSON object of shape {"translations": {"<key>": "<translated text>"}}.`,
+        `3. Keep the exact same keys. Return ONLY a valid JSON object of shape {"translations": {"<key>": "<translated text>"}}. Do not wrap in prose.`,
       ].join('\n');
 
+      // Always pass stream: true so all Norm upstream protocols (including stream-only openai-oauth) succeed.
       const res = await fetchImpl(`${baseUrl}/v1/chat/completions`, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${apiKey}`,
           'Content-Type': 'application/json',
+          Accept: 'text/event-stream, application/json',
         },
         body: JSON.stringify({
           model,
-          temperature: 0.1,
-          response_format: { type: 'json_object' },
+          stream: true,
           messages: [
             { role: 'system', content: systemPrompt },
             { role: 'user', content: JSON.stringify(payloadMap) },
@@ -162,17 +222,14 @@ export function createNormTranslator(opts: {
         );
       }
 
-      const data = (await res.json()) as {
-        choices?: Array<{ message?: { content?: string | null } }>;
-      };
-      const rawContent = data.choices?.[0]?.message?.content;
+      const rawContent = await readChatCompletionContent(res);
       if (typeof rawContent !== 'string' || !rawContent.trim()) {
         throw new HttpError(502, 'norm_empty_response', 'Norm returned an empty translation response.');
       }
 
       let parsed: unknown;
       try {
-        parsed = JSON.parse(stripJsonFences(rawContent));
+        parsed = JSON.parse(extractJsonObject(rawContent));
       } catch {
         throw new HttpError(502, 'norm_invalid_json', 'Norm translation response was not valid JSON.');
       }
