@@ -145,24 +145,26 @@ describe('Language detection & Norm translator client', () => {
     expect(detectTextLang('Sutra Pavilion (藏经阁) renders public sutra.json snapshots.')).toBe('en');
   });
 
-  it('calls Norm /v1/chat/completions with Bearer auth and parses fenced JSON cleanly', async () => {
+  it('calls Norm /v1/chat/completions with stream: true and assembles SSE deltas cleanly (openai-oauth compatible)', async () => {
     let seenAuth = '';
     let seenUrl = '';
+    let seenBody: Record<string, unknown> = {};
     const mockFetch: typeof fetch = async (input, init) => {
       seenUrl = String(input);
       seenAuth = String((init?.headers as Record<string, string>)?.Authorization ?? '');
-      return new Response(
-        JSON.stringify({
-          choices: [
-            {
-              message: {
-                content: '```json\n{"translations":{"a1":"Translated contract."}}\n```',
-              },
-            },
-          ],
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      );
+      seenBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      const sse = [
+        `data: ${JSON.stringify({ choices: [{ delta: { content: '```json\n{"translations":{"a1":"Translated ' } }] })}`,
+        '',
+        `data: ${JSON.stringify({ choices: [{ delta: { content: 'contract."}}\n```' } }] })}`,
+        '',
+        'data: [DONE]',
+        '',
+      ].join('\n');
+      return new Response(sse, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+      });
     };
 
     const translator = createNormTranslator({
@@ -174,7 +176,27 @@ describe('Language detection & Norm translator client', () => {
     const out = await translator.translateBatch([{ key: 'a1', text: '中文契约' }], 'zh', 'en');
     expect(seenUrl).toBe('https://norm.ntnl.io/v1/chat/completions');
     expect(seenAuth).toBe('Bearer sk-norm-test-123');
+    expect(seenBody.stream).toBe(true);
+    expect(seenBody.temperature).toBeUndefined();
+    expect(seenBody.response_format).toBeUndefined();
     expect(out.a1).toBe('Translated contract.');
+  });
+
+  it('also accepts non-stream JSON responses as a fallback', async () => {
+    const mockFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          choices: [{ message: { content: '{"translations":{"b1":"Fallback JSON works."}}' } }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+
+    const translator = createNormTranslator({
+      apiKey: 'sk-norm-test-123',
+      fetchImpl: mockFetch,
+    });
+    const out = await translator.translateBatch([{ key: 'b1', text: '测试' }], 'zh', 'en');
+    expect(out.b1).toBe('Fallback JSON works.');
   });
 });
 
