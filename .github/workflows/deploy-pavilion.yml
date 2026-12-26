@@ -96,6 +96,18 @@ jobs:
           test "$verify_assets" = "$ATTEST_ASSETS_SHA256"
           pnpm exec cf deploy --prebuilt --force
 
+      - name: Sync Worker secrets (optional)
+        working-directory: pavilion
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          NORM_API_KEY: ${{ secrets.NORM_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -n "${NORM_API_KEY:-}" ]; then
+            pnpm exec cf workers secrets update NORM_API_KEY --type secret_text --text "$NORM_API_KEY"
+          fi
+
       - name: Smoke test & verify live attestation
         run: |
           set -euo pipefail
