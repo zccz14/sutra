@@ -12,8 +12,10 @@ import { createApp } from '../src/index';
 function createMockD1() {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec('PRAGMA foreign_keys = ON;');
-  const migration = readFileSync(resolve(process.cwd(), 'migrations/0001_init.sql'), 'utf8');
-  sqlite.exec(migration);
+  const m1 = readFileSync(resolve(process.cwd(), 'migrations/0001_init.sql'), 'utf8');
+  const m2 = readFileSync(resolve(process.cwd(), 'migrations/0002_translations.sql'), 'utf8');
+  sqlite.exec(m1);
+  sqlite.exec(m2);
 
   function makeStmt(sql: string, bound: unknown[] = []) {
     return {

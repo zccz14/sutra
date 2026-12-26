@@ -31,6 +31,8 @@ export default defineConfig({
       ASSETS: bindings.assets(),
 
       PUBLIC_ORIGIN: bindings.text('https://sutra.ntnl.io'),
+      NORM_BASE_URL: bindings.text('https://norm.ntnl.io'),
+      NORM_MODEL: bindings.text('gpt-5.6-luna'),
 
       // Reproducible build attestation injected at CI release time.
       ATTEST_COMMIT: bindings.text(process.env.ATTEST_COMMIT?.trim() || ''),

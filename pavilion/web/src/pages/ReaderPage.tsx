@@ -11,6 +11,7 @@ import {
   FileText,
   GitBranch,
   Image as ImageIcon,
+  Languages,
   List,
   Loader2,
   RefreshCw,
@@ -20,11 +21,15 @@ import {
 import { toast } from 'sonner';
 import {
   ApiError,
+  detectClientSutraLang,
   fetchSutraDetail,
+  fetchSutraTranslations,
   formatClientExport,
   ingestRepo,
   refreshRepo,
+  translateSutra,
   type RecentSutra,
+  type SutraLang,
 } from '../lib/api';
 import {
   formatBytes,
@@ -34,7 +39,7 @@ import {
   shortSha,
 } from '../lib/format';
 import { useI18n } from '../lib/i18n';
-import { ContractCard } from '../components/ContractCard';
+import { ContractCard, type TranslationViewMode } from '../components/ContractCard';
 import { ExportDialog } from '../components/ExportDialog';
 import { ShareCardDialog } from '../components/ShareCardDialog';
 import { Badge, Button, cn, Input } from '../components/ui/primitives';
@@ -58,6 +63,7 @@ export function ReaderPage({
   const [exportOpen, setExportOpen] = useState(false);
   const [cardOpen, setCardOpen] = useState(false);
   const [mobileOutlineOpen, setMobileOutlineOpen] = useState(false);
+  const [translationMode, setTranslationMode] = useState<TranslationViewMode>('original');
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   const detailQuery = useQuery({
@@ -71,6 +77,62 @@ export function ReaderPage({
   });
 
   const sutra = detailQuery.data;
+
+  const sourceLang: SutraLang = useMemo(
+    () => (sutra ? detectClientSutraLang(sutra.entries) : 'en'),
+    [sutra],
+  );
+  const targetLang: SutraLang = sourceLang === 'zh' ? 'en' : 'zh';
+
+  // Read-only cached translations query (zero LLM cost)
+  const translationsQuery = useQuery({
+    queryKey: ['sutra-translations', owner.toLowerCase(), repo.toLowerCase(), targetLang],
+    queryFn: () => fetchSutraTranslations(owner, repo, targetLang),
+    enabled: Boolean(sutra && owner && repo),
+    staleTime: 5 * 60 * 1000,
+  });
+
+  const translationsMap = translationsQuery.data?.translations ?? {};
+  const allTranslationsCached = Boolean(
+    sutra &&
+      translationsQuery.data &&
+      translationsQuery.data.cachedCount >= sutra.entries.length,
+  );
+
+  const translateMutation = useMutation({
+    mutationFn: () => translateSutra(owner, repo, targetLang),
+    onSuccess: (res, _vars, _ctx) => {
+      queryClient.setQueryData(
+        ['sutra-translations', owner.toLowerCase(), repo.toLowerCase(), targetLang],
+        {
+          sourceLang: res.sourceLang,
+          targetLang: res.targetLang,
+          totalEntries: sutra?.entries.length ?? Object.keys(res.translations).length,
+          cachedCount: Object.keys(res.translations).length,
+          translationEnabled: true,
+          translations: res.translations,
+        },
+      );
+      if (res.translatedCount > 0) {
+        toast.success(t('readerTransDone'));
+      }
+    },
+    onError: (err) => {
+      setTranslationMode('original');
+      toast.error(err instanceof ApiError ? err.message : err.message);
+    },
+  });
+
+  const handleSwitchTranslationMode = (nextMode: TranslationViewMode) => {
+    if (nextMode === 'original') {
+      setTranslationMode('original');
+      return;
+    }
+    setTranslationMode(nextMode);
+    if (!allTranslationsCached && !translateMutation.isPending) {
+      translateMutation.mutate();
+    }
+  };
 
   useEffect(() => {
     if (!sutra) return;
@@ -88,6 +150,7 @@ export function ReaderPage({
     setExpandAll(false);
     setExpandedIds(new Set());
     setFocusedId(null);
+    setTranslationMode('original');
   }, [owner, repo]);
 
   const refreshMutation = useMutation({
@@ -95,6 +158,9 @@ export function ReaderPage({
     onSuccess: (res) => {
       queryClient.setQueryData(['sutra', owner.toLowerCase(), repo.toLowerCase()], res.sutra);
       queryClient.invalidateQueries({ queryKey: ['sutras'] });
+      queryClient.invalidateQueries({
+        queryKey: ['sutra-translations', owner.toLowerCase(), repo.toLowerCase()],
+      });
       toast.success(
         res.status === 'updated' ? t('submitSuccessUpdated') : t('submitSuccessUnchanged'),
       );
@@ -120,19 +186,20 @@ export function ReaderPage({
       if (filter === 'abstract' && entry.sliceCount !== 0) return false;
       if (filter === 'concrete' && entry.sliceCount === 0) return false;
       if (!q) return true;
+      const tr = translationsMap[entry.id]?.text ?? '';
       return (
         entry.text.toLowerCase().includes(q) ||
+        tr.toLowerCase().includes(q) ||
         entry.id.toLowerCase().includes(q) ||
         entry.rank.toLowerCase().includes(q)
       );
     });
-  }, [sutra, filter, queryText]);
+  }, [sutra, filter, queryText, translationsMap]);
 
   const isExpanded = (id: string) => expandAll || expandedIds.has(id);
 
   const toggleEntryExpand = (id: string) => {
     if (expandAll) {
-      // Switching off global expandAll keeps all OTHER entries expanded and collapses this one
       const next = new Set((sutra?.entries ?? []).map((e) => e.id));
       next.delete(id);
       setExpandAll(false);
@@ -301,6 +368,10 @@ export function ReaderPage({
         {visibleEntries.map((entry) => {
           const isAbstract = entry.sliceCount === 0;
           const active = focusedId === entry.id;
+          const displayOutlineText =
+            translationMode !== 'original' && translationsMap[entry.id]?.text
+              ? translationsMap[entry.id].text
+              : entry.text;
           return (
             <button
               key={entry.id}
@@ -322,7 +393,7 @@ export function ReaderPage({
                   isAbstract ? 'bg-[var(--foreground)]' : 'border border-[var(--muted-foreground)]',
                 )}
               />
-              <span className="line-clamp-2 leading-snug">{entry.text}</span>
+              <span className="line-clamp-2 leading-snug">{displayOutlineText}</span>
             </button>
           );
         })}
@@ -332,6 +403,8 @@ export function ReaderPage({
       </div>
     </div>
   );
+
+  const translatedLabel = targetLang === 'en' ? t('readerTransEn') : t('readerTransZh');
 
   return (
     <div className="mx-auto flex max-w-6xl">
@@ -463,8 +536,8 @@ export function ReaderPage({
             </div>
           </header>
 
-          {/* Reading Mode & Filter Bar */}
-          <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+          {/* Reading Mode, Translation & Filter Bar */}
+          <div className="mt-5 flex flex-wrap items-center justify-between gap-2.5">
             <div className="inline-flex rounded-md border border-[var(--border)] p-0.5">
               {(
                 [
@@ -489,36 +562,88 @@ export function ReaderPage({
               ))}
             </div>
 
-            <div className="inline-flex rounded-md border border-[var(--border)] p-0.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setExpandAll(false);
-                  setExpandedIds(new Set());
-                }}
-                className={cn(
-                  'inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
-                  !expandAll
-                    ? 'bg-[var(--primary)] text-[var(--primary-foreground)]'
-                    : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]',
-                )}
-              >
-                <BookOpen className="h-3.5 w-3.5" />
-                <span>{t('readerModeProse')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setExpandAll(true)}
-                className={cn(
-                  'inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
-                  expandAll
-                    ? 'bg-[var(--primary)] text-[var(--primary-foreground)]'
-                    : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]',
-                )}
-              >
-                <Code2 className="h-3.5 w-3.5" />
-                <span>{t('readerModeSlices')}</span>
-              </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Translation mode toggle (Original / Translated / Bilingual) */}
+              <div className="inline-flex items-center rounded-md border border-[var(--border)] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => handleSwitchTranslationMode('original')}
+                  className={cn(
+                    'rounded px-2 py-1 text-xs font-medium transition-colors cursor-pointer',
+                    translationMode === 'original'
+                      ? 'bg-[var(--primary)] text-[var(--primary-foreground)]'
+                      : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]',
+                  )}
+                >
+                  {t('readerTransOriginal')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSwitchTranslationMode('translated')}
+                  disabled={translateMutation.isPending}
+                  className={cn(
+                    'inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium transition-colors cursor-pointer disabled:opacity-60',
+                    translationMode === 'translated'
+                      ? 'bg-[var(--primary)] text-[var(--primary-foreground)]'
+                      : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]',
+                  )}
+                >
+                  {translateMutation.isPending && translationMode === 'translated' ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Languages className="h-3 w-3" />
+                  )}
+                  <span>{translateMutation.isPending && translationMode === 'translated' ? t('readerTranslating') : translatedLabel}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSwitchTranslationMode('bilingual')}
+                  disabled={translateMutation.isPending}
+                  className={cn(
+                    'inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium transition-colors cursor-pointer disabled:opacity-60',
+                    translationMode === 'bilingual'
+                      ? 'bg-[var(--primary)] text-[var(--primary-foreground)]'
+                      : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]',
+                  )}
+                >
+                  {translateMutation.isPending && translationMode === 'bilingual' && (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  )}
+                  <span>{t('readerTransBilingual')}</span>
+                </button>
+              </div>
+
+              <div className="inline-flex rounded-md border border-[var(--border)] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExpandAll(false);
+                    setExpandedIds(new Set());
+                  }}
+                  className={cn(
+                    'inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
+                    !expandAll
+                      ? 'bg-[var(--primary)] text-[var(--primary-foreground)]'
+                      : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]',
+                  )}
+                >
+                  <BookOpen className="h-3.5 w-3.5" />
+                  <span>{t('readerModeProse')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setExpandAll(true)}
+                  className={cn(
+                    'inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
+                    expandAll
+                      ? 'bg-[var(--primary)] text-[var(--primary-foreground)]'
+                      : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]',
+                  )}
+                >
+                  <Code2 className="h-3.5 w-3.5" />
+                  <span>{t('readerModeSlices')}</span>
+                </button>
+              </div>
             </div>
           </div>
 
@@ -538,6 +663,15 @@ export function ReaderPage({
           {/* Precedence rule hint */}
           <p className="mt-4 text-xs text-[var(--muted-foreground)]">{t('readerOrderHint')}</p>
 
+          {translationMode !== 'original' && (
+            <div className="mt-2.5 flex items-center gap-2 rounded-md border border-[var(--border)] bg-[var(--secondary)]/45 px-3 py-2 text-xs text-[var(--muted-foreground)]">
+              <Languages className="h-3.5 w-3.5 shrink-0 text-[var(--foreground)]" />
+              <span>
+                {translateMutation.isPending ? t('readerTranslating') : t('readerTransNotice')}
+              </span>
+            </div>
+          )}
+
           {/* Ordered Contract Stream */}
           <section className="mt-4 space-y-3">
             {visibleEntries.length === 0 ? (
@@ -545,16 +679,23 @@ export function ReaderPage({
                 {t('readerNoMatch')}
               </div>
             ) : (
-              visibleEntries.map((entry) => (
-                <ContractCard
-                  key={entry.id}
-                  entry={entry}
-                  expanded={isExpanded(entry.id)}
-                  focused={focusedId === entry.id}
-                  onToggleExpand={() => toggleEntryExpand(entry.id)}
-                  onFocus={() => setFocusedId(entry.id)}
-                />
-              ))
+              visibleEntries.map((entry) => {
+                const tr = translationsMap[entry.id];
+                return (
+                  <ContractCard
+                    key={entry.id}
+                    entry={entry}
+                    expanded={isExpanded(entry.id)}
+                    focused={focusedId === entry.id}
+                    translationMode={translationMode}
+                    translatedText={tr?.text}
+                    translatedFrom={tr?.sourceLang}
+                    translatedTo={targetLang}
+                    onToggleExpand={() => toggleEntryExpand(entry.id)}
+                    onFocus={() => setFocusedId(entry.id)}
+                  />
+                );
+              })
             )}
           </section>
 
