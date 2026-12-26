@@ -219,3 +219,78 @@ export function recordRecentSutra(item: RecentSutra): RecentSutra[] {
   }
   return next;
 }
+
+export type SutraLang = 'en' | 'zh';
+
+export interface EntryTranslationRecord {
+  text: string;
+  sourceLang: SutraLang;
+  model: string;
+  cached: boolean;
+}
+
+export interface CachedTranslationsResponse {
+  sourceLang: SutraLang;
+  targetLang: SutraLang;
+  totalEntries: number;
+  cachedCount: number;
+  translationEnabled: boolean;
+  translations: Record<string, EntryTranslationRecord>;
+}
+
+export interface TranslateSutraResponse {
+  sourceLang: SutraLang;
+  targetLang: SutraLang;
+  model: string;
+  translatedCount: number;
+  cachedCount: number;
+  skippedCount: number;
+  translations: Record<string, EntryTranslationRecord>;
+}
+
+export function detectClientSutraLang(entries: ReadonlyArray<{ text: string }>): SutraLang {
+  const sample = entries
+    .slice(0, 5)
+    .map((e) => e.text)
+    .join('\n');
+  let cjk = 0;
+  let latin = 0;
+  for (const ch of sample) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (
+      (code >= 0x4e00 && code <= 0x9fff) ||
+      (code >= 0x3400 && code <= 0x4dbf) ||
+      (code >= 0xf900 && code <= 0xfaff)
+    ) {
+      cjk++;
+    } else if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) {
+      latin++;
+    }
+  }
+  return cjk >= 4 && cjk * 4 >= latin ? 'zh' : 'en';
+}
+
+export function fetchSutraTranslations(
+  owner: string,
+  repo: string,
+  lang: SutraLang,
+): Promise<CachedTranslationsResponse> {
+  return requestJson<CachedTranslationsResponse>(
+    `/api/sutras/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/translations?lang=${lang}`,
+  );
+}
+
+export function translateSutra(
+  owner: string,
+  repo: string,
+  lang: SutraLang,
+): Promise<TranslateSutraResponse> {
+  return requestJson<TranslateSutraResponse>(
+    `/api/sutras/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/translate`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lang }),
+    },
+  );
+}

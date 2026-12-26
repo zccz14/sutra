@@ -1,4 +1,6 @@
 import type { CardLang, CardTheme } from './card';
+
+export type CardLangParam = 'auto' | CardLang;
 import type { GitHubClient } from './github';
 import { HttpError } from './http';
 import { ingestRepository } from './ingest';
@@ -90,7 +92,7 @@ export function buildCardCacheUrl(
   origin: string,
   owner: string,
   repo: string,
-  params: { theme: CardTheme; lang: CardLang; path?: string },
+  params: { theme: CardTheme; lang: CardLangParam; path?: string },
 ): string {
   const cleanOrigin = origin.replace(/\/+$/, '');
   const u = new URL(
@@ -122,7 +124,7 @@ export async function purgeDefaultCardEdgeCache(
   const cache = getDefaultEdgeCache();
   if (!cache) return;
   const themes: CardTheme[] = ['light', 'dark'];
-  const langs: CardLang[] = ['en', 'zh'];
+  const langs: CardLangParam[] = ['auto', 'en', 'zh'];
   const deletes: Promise<boolean>[] = [];
   for (const theme of themes) {
     for (const lang of langs) {

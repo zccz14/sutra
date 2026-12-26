@@ -3,7 +3,7 @@ import type { SutraDetail } from './store';
 export type CardTheme = 'light' | 'dark';
 export type CardLang = 'en' | 'zh';
 
-export const CARD_RENDER_VERSION = 'v1';
+export const CARD_RENDER_VERSION = 'v2';
 
 interface CardPalette {
   bg: string;
@@ -257,6 +257,8 @@ export interface RenderCardOptions {
   lang?: CardLang;
   publicOrigin?: string;
   stale?: boolean;
+  axiomText?: string;
+  translatedFrom?: CardLang;
 }
 
 export function renderSutraCardSvg(sutra: SutraDetail, options: RenderCardOptions = {}): string {
@@ -323,7 +325,7 @@ export function renderSutraCardSvg(sutra: SutraDetail, options: RenderCardOption
 
   // --- Row 2: Opening Axiom Quote ---
   const firstEntry = sutra.entries[0];
-  const axiomSource = firstEntry?.text || sutra.firstAxiom || sutra.description || '';
+  const axiomSource = options.axiomText || firstEntry?.text || sutra.firstAxiom || sutra.description || '';
   const axiomLines = wrapText(axiomSource, INNER_W - 38, 13.5, 3);
   const safeAxiomLines =
     axiomLines.length > 0
@@ -336,9 +338,15 @@ export function renderSutraCardSvg(sutra: SutraDetail, options: RenderCardOption
   const quoteBottom = quoteTop + quoteHeight;
 
   const axiomLabel = lang === 'zh' ? '01 · 卷首公理' : '01 · OPENING AXIOM';
+  const translationBadge =
+    options.translatedFrom && options.translatedFrom !== lang
+      ? ` · ${options.translatedFrom}→${lang}`
+      : '';
   const axiomTag = firstEntry
-    ? `[${firstEntry.id} · ${firstEntry.sliceCount === 0 ? (lang === 'zh' ? '公理' : 'abstract') : `${firstEntry.sliceCount} ${lang === 'zh' ? '切片' : 'slices'}`}]`
-    : '';
+    ? `[${firstEntry.id} · ${firstEntry.sliceCount === 0 ? (lang === 'zh' ? '公理' : 'abstract') : `${firstEntry.sliceCount} ${lang === 'zh' ? '切片' : 'slices'}`}${translationBadge}]`
+    : translationBadge
+      ? `[${options.translatedFrom}→${lang}]`
+      : '';
 
   const axiomLinesSvg = safeAxiomLines
     .map(

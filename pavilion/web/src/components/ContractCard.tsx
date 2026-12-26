@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
 import { Check, ChevronDown, ChevronRight, Code2, Copy } from 'lucide-react';
 import { toast } from 'sonner';
-import type { SutraEntry } from '../lib/api';
+import type { SutraEntry, SutraLang } from '../lib/api';
 import { formatOrderNumber } from '../lib/format';
 import { useI18n } from '../lib/i18n';
 import { Badge, Button, cn } from './ui/primitives';
+
+export type TranslationViewMode = 'original' | 'translated' | 'bilingual';
 
 function countLinesQuick(s: string): number {
   if (!s) return 1;
@@ -16,18 +18,35 @@ export function ContractCard({
   entry,
   expanded,
   focused,
+  translationMode = 'original',
+  translatedText,
+  translatedFrom,
+  translatedTo,
   onToggleExpand,
   onFocus,
 }: {
   entry: SutraEntry;
   expanded: boolean;
   focused: boolean;
+  translationMode?: TranslationViewMode;
+  translatedText?: string;
+  translatedFrom?: SutraLang;
+  translatedTo?: SutraLang;
   onToggleExpand: () => void;
   onFocus: () => void;
 }) {
   const { t } = useI18n();
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const isAbstract = entry.sliceCount === 0;
+  const hasRealTranslation = Boolean(
+    translatedText &&
+      translatedText !== entry.text &&
+      translatedFrom &&
+      translatedTo &&
+      translatedFrom !== translatedTo,
+  );
+  const showTranslated = translationMode !== 'original' && hasRealTranslation;
+  const showBilingual = translationMode === 'bilingual' && hasRealTranslation;
 
   const copySlice = async (slice: string, idx: number) => {
     try {
@@ -87,6 +106,14 @@ export function ContractCard({
             >
               rank:{entry.rank}
             </span>
+            {showTranslated && translatedFrom && translatedTo && (
+              <>
+                <span className="text-[10px] text-[var(--muted-foreground)]/60">·</span>
+                <span className="rounded bg-[var(--secondary)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--muted-foreground)]">
+                  {translatedFrom}→{translatedTo}
+                </span>
+              </>
+            )}
           </div>
 
           <p
@@ -97,8 +124,19 @@ export function ContractCard({
                 : 'text-[14.5px] leading-[1.78]',
             )}
           >
-            {entry.text}
+            {showTranslated ? translatedText : entry.text}
           </p>
+
+          {showBilingual && (
+            <div className="mt-2.5 border-t border-dashed border-[var(--border)] pt-2">
+              <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--muted-foreground)]/80">
+                {t('readerOriginalLabel')}
+              </span>
+              <p className="mt-1 whitespace-pre-wrap break-words text-[13px] leading-[1.7] text-[var(--muted-foreground)]">
+                {entry.text}
+              </p>
+            </div>
+          )}
 
           {!isAbstract && (
             <div className="mt-3">

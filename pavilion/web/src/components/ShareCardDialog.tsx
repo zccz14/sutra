@@ -6,20 +6,20 @@ import { useI18n } from '../lib/i18n';
 import { Button, cn, Dialog } from './ui/primitives';
 
 type CardTheme = 'light' | 'dark';
-type CardLang = 'en' | 'zh';
+type CardLangOption = 'auto' | 'en' | 'zh';
 type SnippetFormat = 'markdown' | 'picture' | 'url';
 
 function buildCardUrl(
   origin: string,
   sutra: SutraDetail,
-  opts: { theme: CardTheme; lang: CardLang; explicitTheme?: boolean },
+  opts: { theme: CardTheme; lang: CardLangOption; explicitTheme?: boolean },
 ): string {
   const base = `${origin}/card/${encodeURIComponent(sutra.owner)}/${encodeURIComponent(sutra.repo)}.svg`;
   const params = new URLSearchParams();
   if (opts.explicitTheme || opts.theme !== 'light') {
     params.set('theme', opts.theme);
   }
-  if (opts.lang !== 'en') {
+  if (opts.lang !== 'auto') {
     params.set('lang', opts.lang);
   }
   if (sutra.sutraPath && sutra.sutraPath !== 'sutra.json') {
@@ -38,9 +38,9 @@ export function ShareCardDialog({
   onClose: () => void;
   sutra: SutraDetail;
 }) {
-  const { lang: uiLang, t } = useI18n();
+  const { t } = useI18n();
   const [cardTheme, setCardTheme] = useState<CardTheme>('light');
-  const [cardLang, setCardLang] = useState<CardLang>(uiLang);
+  const [cardLang, setCardLang] = useState<CardLangOption>('auto');
   const [format, setFormat] = useState<SnippetFormat>('picture');
   const [copied, setCopied] = useState(false);
 
@@ -54,9 +54,8 @@ export function ShareCardDialog({
     [sutra, cardTheme, cardLang],
   );
 
-  const publicOrigin = origin.includes('localhost') || origin.includes('127.0.0.1')
-    ? 'https://sutra.ntnl.io'
-    : origin;
+  const publicOrigin =
+    origin.includes('localhost') || origin.includes('127.0.0.1') ? 'https://sutra.ntnl.io' : origin;
 
   const readerUrl = `${publicOrigin}/#/s/${encodeURIComponent(sutra.owner)}/${encodeURIComponent(sutra.repo)}`;
 
@@ -146,21 +145,27 @@ export function ShareCardDialog({
               ))}
             </div>
 
-            {/* Language toggle */}
+            {/* Language toggle: Auto / EN / 中文 */}
             <div className="inline-flex rounded-md border border-[var(--border)] p-0.5">
-              {(['en', 'zh'] as const).map((l) => (
+              {(
+                [
+                  { id: 'auto', label: t('shareCardLangAuto') },
+                  { id: 'en', label: 'EN' },
+                  { id: 'zh', label: '中文' },
+                ] as const
+              ).map((l) => (
                 <button
-                  key={l}
+                  key={l.id}
                   type="button"
-                  onClick={() => setCardLang(l)}
+                  onClick={() => setCardLang(l.id)}
                   className={cn(
                     'rounded px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
-                    cardLang === l
+                    cardLang === l.id
                       ? 'bg-[var(--primary)] text-[var(--primary-foreground)]'
                       : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]',
                   )}
                 >
-                  {l === 'en' ? 'EN' : '中文'}
+                  {l.label}
                 </button>
               ))}
             </div>

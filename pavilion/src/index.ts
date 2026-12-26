@@ -13,8 +13,15 @@ import {
   getDefaultEdgeCache,
   purgeDefaultCardEdgeCache,
   resolveCardData,
+  type CardLangParam,
 } from './card-service';
-import { DEFAULT_PUBLIC_ORIGIN, SERVICE_NAME, SERVICE_VERSION, type Env } from './env';
+import {
+  DEFAULT_NORM_MODEL,
+  DEFAULT_PUBLIC_ORIGIN,
+  SERVICE_NAME,
+  SERVICE_VERSION,
+  type Env,
+} from './env';
 import { createGitHubClient, parseRepoInput, sanitizeSutraPath, type GitHubClient } from './github';
 import { HttpError, readJsonBody } from './http';
 import { ingestRepository, runDiscoveryCycle } from './ingest';
@@ -26,9 +33,20 @@ import {
   type SortMode,
 } from './store';
 import { formatSutraExport, sha256Hex } from './sutra-schema';
+import {
+  createNormTranslator,
+  detectTextLang,
+  getCachedSutraTranslations,
+  parseDailyCharLimit,
+  translateSingleText,
+  translateSutraEntries,
+  type SupportedLang,
+  type TranslationProvider,
+} from './translate';
 
 export interface AppOptions {
   createGitHub?: (env: Env) => GitHubClient;
+  createTranslator?: (env: Env) => TranslationProvider | null;
 }
 
 const VALID_SORTS = new Set<SortMode>(['stars', 'updated', 'contracts', 'recent']);
@@ -41,10 +59,25 @@ function safeWaitUntil(c: Context<{ Bindings: Env }>, task: Promise<unknown>): v
   }
 }
 
+function parseTargetLang(raw?: string): SupportedLang {
+  if (raw === 'zh' || raw === 'en') return raw;
+  throw new HttpError(400, 'invalid_lang', 'Target language must be "en" or "zh".');
+}
+
 export function createApp(options: AppOptions = {}) {
   const app = new Hono<{ Bindings: Env }>();
   const getGitHub = (env: Env) =>
     options.createGitHub ? options.createGitHub(env) : createGitHubClient(env.GITHUB_TOKEN);
+  const getTranslator = (env: Env): TranslationProvider | null => {
+    if (options.createTranslator) return options.createTranslator(env);
+    const key = env.NORM_API_KEY?.trim();
+    if (!key) return null;
+    return createNormTranslator({
+      apiKey: key,
+      baseUrl: env.NORM_BASE_URL,
+      model: env.NORM_MODEL,
+    });
+  };
 
   app.onError((err, c) => {
     if (err instanceof HttpError) {
@@ -66,16 +99,19 @@ export function createApp(options: AppOptions = {}) {
     c.header('X-Content-Type-Options', 'nosniff');
   });
 
-  app.get('/api/health', (c) =>
-    c.json({
+  app.get('/api/health', (c) => {
+    const translator = getTranslator(c.env);
+    return c.json({
       ok: true,
       service: SERVICE_NAME,
       version: SERVICE_VERSION,
       origin: c.env.PUBLIC_ORIGIN?.trim() || DEFAULT_PUBLIC_ORIGIN,
       code_search_enabled: Boolean(c.env.GITHUB_TOKEN?.trim()),
+      translation_enabled: Boolean(translator),
+      translation_model: translator?.model || c.env.NORM_MODEL?.trim() || DEFAULT_NORM_MODEL,
       now: Math.floor(Date.now() / 1000),
-    }),
-  );
+    });
+  });
 
   app.get('/api/attestation', (c) =>
     c.json({
@@ -184,6 +220,55 @@ export function createApp(options: AppOptions = {}) {
     });
   });
 
+  // Read-only cached translations for an indexed Sutra (zero cost)
+  app.get('/api/sutras/:owner/:repo/translations', async (c) => {
+    const target = parseRepoInput(`${c.req.param('owner')}/${c.req.param('repo')}`);
+    const targetLang = parseTargetLang(c.req.query('lang'));
+    const detail = await getSutraDetail(c.env.DB, target.fullName);
+    if (!detail) {
+      throw new HttpError(
+        404,
+        'sutra_not_indexed',
+        `Repository "${target.owner}/${target.repo}" is not yet in Sutra Pavilion.`,
+      );
+    }
+    const cached = await getCachedSutraTranslations(c.env.DB, detail.entries, targetLang);
+    return c.json({
+      ...cached,
+      translationEnabled: Boolean(getTranslator(c.env)),
+    });
+  });
+
+  // On-demand full-sutra translation via Norm with permanent content-hashed D1 caching
+  app.post('/api/sutras/:owner/:repo/translate', async (c) => {
+    const target = parseRepoInput(`${c.req.param('owner')}/${c.req.param('repo')}`);
+    const body = await readJsonBody<{ lang?: string }>(c.req.raw);
+    const targetLang = parseTargetLang(body.lang ?? c.req.query('lang'));
+    const detail = await getSutraDetail(c.env.DB, target.fullName);
+    if (!detail) {
+      throw new HttpError(
+        404,
+        'sutra_not_indexed',
+        `Repository "${target.owner}/${target.repo}" is not yet in Sutra Pavilion.`,
+      );
+    }
+    const outcome = await translateSutraEntries(
+      c.env.DB,
+      getTranslator(c.env),
+      detail.entries,
+      targetLang,
+      { dailyCharLimit: parseDailyCharLimit(c.env.TRANSLATE_DAILY_CHAR_LIMIT) },
+    );
+    if (outcome.translatedCount > 0) {
+      const origin = c.env.PUBLIC_ORIGIN?.trim() || DEFAULT_PUBLIC_ORIGIN;
+      safeWaitUntil(
+        c,
+        purgeDefaultCardEdgeCache(origin, detail.owner, detail.repo, detail.sutraPath),
+      );
+    }
+    return c.json(outcome);
+  });
+
   app.get('/api/discovery/status', async (c) => {
     const runs = await listDiscoveryRuns(c.env.DB, 10);
     return c.json({
@@ -201,7 +286,7 @@ export function createApp(options: AppOptions = {}) {
     return c.json(outcome);
   });
 
-  // Embeddable README Card SVG: on-demand analysis with 24h D1 + Edge cache
+  // Embeddable README Card SVG: on-demand analysis + optional Norm opening-axiom translation + 24h cache
   app.get('/card/:owner/:repo', async (c) => {
     const rawOwner = c.req.param('owner');
     const rawRepo = c.req.param('repo').replace(/\.svg$/i, '');
@@ -209,14 +294,15 @@ export function createApp(options: AppOptions = {}) {
     const target = parseRepoInput(`${rawOwner}/${rawRepo}`, rawPath);
 
     const theme: CardTheme = c.req.query('theme') === 'dark' ? 'dark' : 'light';
-    const lang: CardLang = c.req.query('lang') === 'zh' ? 'zh' : 'en';
+    const rawLang = c.req.query('lang');
+    const langParam: CardLangParam = rawLang === 'en' || rawLang === 'zh' ? rawLang : 'auto';
     const publicOrigin = c.env.PUBLIC_ORIGIN?.trim() || DEFAULT_PUBLIC_ORIGIN;
     const explicitPath = rawPath ? target.sutraPath : undefined;
 
     const edgeCache = getDefaultEdgeCache();
     const cacheKeyUrl = buildCardCacheUrl(publicOrigin, target.owner, target.repo, {
       theme,
-      lang,
+      lang: langParam,
       path: explicitPath,
     });
     const cacheKey = new Request(cacheKeyUrl, { method: 'GET' });
@@ -258,7 +344,7 @@ export function createApp(options: AppOptions = {}) {
         code: resolved.code,
         message: resolved.message,
         theme,
-        lang,
+        lang: langParam === 'zh' ? 'zh' : 'en',
         publicOrigin,
       });
       return new Response(svg, {
@@ -273,16 +359,42 @@ export function createApp(options: AppOptions = {}) {
       });
     }
 
+    const firstRawText =
+      resolved.sutra.entries[0]?.text || resolved.sutra.firstAxiom || resolved.sutra.description || '';
+    const detectedLang: CardLang = detectTextLang(firstRawText);
+    const resolvedLang: CardLang = langParam === 'auto' ? detectedLang : langParam;
+
+    let axiomText: string | undefined;
+    let translatedFrom: CardLang | undefined;
+    let translatedHeader = 'none';
+
+    if (langParam !== 'auto' && detectedLang !== resolvedLang && firstRawText.trim()) {
+      const tr = await translateSingleText(
+        c.env.DB,
+        getTranslator(c.env),
+        firstRawText,
+        resolvedLang,
+        { dailyCharLimit: parseDailyCharLimit(c.env.TRANSLATE_DAILY_CHAR_LIMIT) },
+      );
+      if (tr.translated) {
+        axiomText = tr.text;
+        translatedFrom = tr.sourceLang;
+        translatedHeader = `${tr.sourceLang}->${resolvedLang}`;
+      }
+    }
+
     const svg = renderSutraCardSvg(resolved.sutra, {
       theme,
-      lang,
+      lang: resolvedLang,
       publicOrigin,
       stale: resolved.cacheStatus === 'stale',
+      axiomText,
+      translatedFrom,
     });
 
     const etagDigest = (
       await sha256Hex(
-        `${CARD_RENDER_VERSION}:${resolved.sutra.rawSha256}:${resolved.sutra.commitSha}:${resolved.sutra.stars}:${resolved.sutra.fetchedAt}:${theme}:${lang}`,
+        `${CARD_RENDER_VERSION}:${resolved.sutra.rawSha256}:${resolved.sutra.commitSha}:${resolved.sutra.stars}:${resolved.sutra.fetchedAt}:${theme}:${langParam}:${resolvedLang}:${translatedHeader}:${axiomText ?? ''}`,
       )
     ).slice(0, 20);
     const etag = `"sutra-card-${etagDigest}"`;
@@ -300,6 +412,8 @@ export function createApp(options: AppOptions = {}) {
           'Cache-Control': cacheControl,
           'X-Sutra-Card-Status': 'ok',
           'X-Sutra-Card-Cache': resolved.cacheStatus,
+          'X-Sutra-Card-Lang': resolvedLang,
+          'X-Sutra-Card-Translated': translatedHeader,
         },
       });
     }
@@ -313,6 +427,8 @@ export function createApp(options: AppOptions = {}) {
         'X-Content-Type-Options': 'nosniff',
         'X-Sutra-Card-Status': 'ok',
         'X-Sutra-Card-Cache': resolved.cacheStatus,
+        'X-Sutra-Card-Lang': resolvedLang,
+        'X-Sutra-Card-Translated': translatedHeader,
       },
     });
 
