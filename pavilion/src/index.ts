@@ -1,4 +1,19 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
+import {
+  CARD_RENDER_VERSION,
+  renderStatusCardSvg,
+  renderSutraCardSvg,
+  type CardLang,
+  type CardTheme,
+} from './card';
+import {
+  buildCardCacheUrl,
+  CARD_CACHE_TTL_SEC,
+  CARD_ERROR_TTL_SEC,
+  getDefaultEdgeCache,
+  purgeDefaultCardEdgeCache,
+  resolveCardData,
+} from './card-service';
 import { DEFAULT_PUBLIC_ORIGIN, SERVICE_NAME, SERVICE_VERSION, type Env } from './env';
 import { createGitHubClient, parseRepoInput, sanitizeSutraPath, type GitHubClient } from './github';
 import { HttpError, readJsonBody } from './http';
@@ -10,13 +25,21 @@ import {
   listSutras,
   type SortMode,
 } from './store';
-import { formatSutraExport } from './sutra-schema';
+import { formatSutraExport, sha256Hex } from './sutra-schema';
 
 export interface AppOptions {
   createGitHub?: (env: Env) => GitHubClient;
 }
 
 const VALID_SORTS = new Set<SortMode>(['stars', 'updated', 'contracts', 'recent']);
+
+function safeWaitUntil(c: Context<{ Bindings: Env }>, task: Promise<unknown>): void {
+  try {
+    c.executionCtx.waitUntil(task);
+  } catch {
+    // No ExecutionContext in unit test runtime.
+  }
+}
 
 export function createApp(options: AppOptions = {}) {
   const app = new Hono<{ Bindings: Env }>();
@@ -92,6 +115,11 @@ export function createApp(options: AppOptions = {}) {
       sutraPath: target.sutraPath,
       source: 'manual',
     });
+    const origin = c.env.PUBLIC_ORIGIN?.trim() || DEFAULT_PUBLIC_ORIGIN;
+    safeWaitUntil(
+      c,
+      purgeDefaultCardEdgeCache(origin, outcome.sutra.owner, outcome.sutra.repo, outcome.sutra.sutraPath),
+    );
     return c.json(outcome, outcome.status === 'ingested' ? 201 : 200);
   });
 
@@ -122,6 +150,11 @@ export function createApp(options: AppOptions = {}) {
       sutraPath,
       source: 'manual',
     });
+    const origin = c.env.PUBLIC_ORIGIN?.trim() || DEFAULT_PUBLIC_ORIGIN;
+    safeWaitUntil(
+      c,
+      purgeDefaultCardEdgeCache(origin, outcome.sutra.owner, outcome.sutra.repo, outcome.sutra.sutraPath),
+    );
     return c.json(outcome);
   });
 
@@ -166,6 +199,128 @@ export function createApp(options: AppOptions = {}) {
       maxRefreshes: 5,
     });
     return c.json(outcome);
+  });
+
+  // Embeddable README Card SVG: on-demand analysis with 24h D1 + Edge cache
+  app.get('/card/:owner/:repo', async (c) => {
+    const rawOwner = c.req.param('owner');
+    const rawRepo = c.req.param('repo').replace(/\.svg$/i, '');
+    const rawPath = c.req.query('path');
+    const target = parseRepoInput(`${rawOwner}/${rawRepo}`, rawPath);
+
+    const theme: CardTheme = c.req.query('theme') === 'dark' ? 'dark' : 'light';
+    const lang: CardLang = c.req.query('lang') === 'zh' ? 'zh' : 'en';
+    const publicOrigin = c.env.PUBLIC_ORIGIN?.trim() || DEFAULT_PUBLIC_ORIGIN;
+    const explicitPath = rawPath ? target.sutraPath : undefined;
+
+    const edgeCache = getDefaultEdgeCache();
+    const cacheKeyUrl = buildCardCacheUrl(publicOrigin, target.owner, target.repo, {
+      theme,
+      lang,
+      path: explicitPath,
+    });
+    const cacheKey = new Request(cacheKeyUrl, { method: 'GET' });
+
+    if (edgeCache) {
+      const cached = await edgeCache.match(cacheKey);
+      if (cached) {
+        const incomingEtag = c.req.header('If-None-Match');
+        const cachedEtag = cached.headers.get('ETag');
+        if (incomingEtag && cachedEtag && incomingEtag === cachedEtag) {
+          return new Response(null, {
+            status: 304,
+            headers: {
+              ETag: cachedEtag,
+              'Cache-Control': cached.headers.get('Cache-Control') || `public, max-age=${CARD_CACHE_TTL_SEC}`,
+              'X-Sutra-Card-Cache': 'edge-hit',
+            },
+          });
+        }
+        const hitHeaders = new Headers(cached.headers);
+        hitHeaders.set('X-Sutra-Card-Cache', 'edge-hit');
+        return new Response(cached.body, {
+          status: cached.status,
+          headers: hitHeaders,
+        });
+      }
+    }
+
+    const resolved = await resolveCardData(c.env.DB, getGitHub(c.env), {
+      owner: target.owner,
+      repo: target.repo,
+      sutraPath: explicitPath,
+    });
+
+    if (resolved.kind === 'error') {
+      const svg = renderStatusCardSvg({
+        owner: target.owner,
+        repo: target.repo,
+        code: resolved.code,
+        message: resolved.message,
+        theme,
+        lang,
+        publicOrigin,
+      });
+      return new Response(svg, {
+        status: 200,
+        headers: {
+          'Content-Type': 'image/svg+xml; charset=utf-8',
+          'Cache-Control': `public, max-age=${CARD_ERROR_TTL_SEC}, s-maxage=${CARD_ERROR_TTL_SEC}`,
+          'X-Content-Type-Options': 'nosniff',
+          'X-Sutra-Card-Status': resolved.code,
+          'X-Sutra-Card-Cache': 'error',
+        },
+      });
+    }
+
+    const svg = renderSutraCardSvg(resolved.sutra, {
+      theme,
+      lang,
+      publicOrigin,
+      stale: resolved.cacheStatus === 'stale',
+    });
+
+    const etagDigest = (
+      await sha256Hex(
+        `${CARD_RENDER_VERSION}:${resolved.sutra.rawSha256}:${resolved.sutra.commitSha}:${resolved.sutra.stars}:${resolved.sutra.fetchedAt}:${theme}:${lang}`,
+      )
+    ).slice(0, 20);
+    const etag = `"sutra-card-${etagDigest}"`;
+
+    const isStale = resolved.cacheStatus === 'stale';
+    const cacheControl = isStale
+      ? `public, max-age=${CARD_ERROR_TTL_SEC}, s-maxage=${CARD_ERROR_TTL_SEC}`
+      : `public, max-age=${CARD_CACHE_TTL_SEC}, s-maxage=${CARD_CACHE_TTL_SEC}, stale-while-revalidate=3600`;
+
+    if (c.req.header('If-None-Match') === etag) {
+      return new Response(null, {
+        status: 304,
+        headers: {
+          ETag: etag,
+          'Cache-Control': cacheControl,
+          'X-Sutra-Card-Status': 'ok',
+          'X-Sutra-Card-Cache': resolved.cacheStatus,
+        },
+      });
+    }
+
+    const response = new Response(svg, {
+      status: 200,
+      headers: {
+        'Content-Type': 'image/svg+xml; charset=utf-8',
+        'Cache-Control': cacheControl,
+        ETag: etag,
+        'X-Content-Type-Options': 'nosniff',
+        'X-Sutra-Card-Status': 'ok',
+        'X-Sutra-Card-Cache': resolved.cacheStatus,
+      },
+    });
+
+    if (edgeCache && !isStale) {
+      safeWaitUntil(c, edgeCache.put(cacheKey, response.clone()));
+    }
+
+    return response;
   });
 
   app.all('/api/*', (c) => c.json({ error: 'not_found', message: 'API route not found.' }, 404));

@@ -15,7 +15,7 @@ export default defineConfig({
     },
 
     assets: {
-      runWorkerFirst: ['/api/*', '/.well-known/*'],
+      runWorkerFirst: ['/api/*', '/card/*', '/.well-known/*'],
       notFoundHandling: 'single-page-application',
     },
 
